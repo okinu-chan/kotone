@@ -455,7 +455,9 @@ MPD のキューの中身を表示し、タップした曲を単独で再生し�
 3. **Bluetooth:**
    - 「Bluetooth を使う」（電源）
    - 「高音質コーデックを優先する」
-   - 登録済みの機器: 接続中は「◯◯ で接続中」とコーデック名を表示。接続・切断・解除（確認あり）
+   - 登録済みの機器: 接続中は「◯◯ で接続中」とコーデック名を表示。名前の下にアドレスを
+     出します（同じ機種が並んでも見分けるため）。接続・切断・削除（確認あり）。
+     登録済みかどうかは `registered`（4.13 節）で決めます
    - 「機器を探す」（12 秒）で近くの機器を探してペアリング
 4. **再生・ラウドネス補正・ラウドネスの計測・ライブラリ・表示**の各設定（5 章）
    - ラウドネス補正には、この機能を知らない人向けの説明文があります。
@@ -707,6 +709,11 @@ Bluetooth 出力は、そのレートに固定します（`allowed_formats`。�
   一覧に出すのは、音を出せる機器と、登録済みの機器です。音を出せる機器とは、
   A2DP Sink の UUID を持つ機器か、機器の種別（Class of Device）の大分類が
   Audio/Video の機器です（`_to_device`、`_is_audio_video_class`）。
+- **登録済み**（`BluetoothDevice.registered`、API の `registered`）は、BlueZ の
+  `Paired`・`Bonded`・`Trusted` のどれかが真の機器です。画面はこれで「登録済みの機器」と
+  「近くの機器」を分け、一覧の並びも接続中 → 登録済み → 電波の強い順です。
+- **登録の削除**（`POST /bluetooth/forget`）は、アダプタの `RemoveDevice` で BlueZ の記録を
+  消します。接続中の機器は BlueZ が切断してから消します。機器側の登録は残ります。
 - **高音質コーデックの優先**（設定がオンのとき）: 画面からペアリング・接続した 1 秒後に、
   使えるうちで一番上位のコーデックへ切り替えます。優先順は LDAC → aptX HD → aptX → AAC → SBC です。
 - 接続中のコーデックは 5 秒間キャッシュします。再生中画面と設定画面に表示します。
@@ -915,6 +922,9 @@ npm run build
 - `bluetoothctl info` で、JBL Tour Pro 3 と NW-ZX300 がどちらも `Paired: yes` /
   `Bonded: no` と表示される。JBL Tour Pro 3 では、リンクキーが保存されず、
   登録が失われることが繰り返し起きた。
+- 2026-11-20 の `bluetoothctl info` では、登録されている 5 台（EAH-AZ100 2 台、JBL Tour Pro 3、
+  NW-ZX300、Echo Dot）がすべて `Paired: no` / `Bonded: no` / `Trusted: yes` だった。
+  `/var/lib/bluetooth/<アダプタ>/<機器>/info` に `[LinkKey]` は無い。この状態でも接続はできる。
 - bluez-alsa は、再生の開始と終了のたびにログへ `PCM drop` を出すことがある。
 - **DSD の再生（2026-10-25、Raspberry Pi 4B + Topping E50 II、MPD 0.24.4）:**
   自作の DSD64 試験音（1 kHz・−30 dBFS の .dsf と .dff）で確かめた。
@@ -1011,6 +1021,7 @@ npm run build
 |---|---|---|
 | 出力先は常に 1 つだけ有効にする | MPD は有効な出力すべてへ同時に流すため、同じ音が二重に鳴る | `outputs.py` |
 | Pi は送る側（a2dp-source）だけにする | 受け側を有効にすると、受信音声を DAC へ流す bluealsa-aplay が MPD と出力を奪い合う | `install.sh` |
+| 「登録済み」を `Paired` ではなく `Paired`・`Bonded`・`Trusted` のどれかで判定する | チップの復旧後、Pi の機器はすべてリンクキーの無い `Paired: no` / `Trusted: yes` になった（7.4 節）。`Paired` で分けるとすべて「近くの機器」に並び、削除ボタンが出なかった。EAH-AZ100 を新品に交換したとき、同じ名前が 2 つ並んで古い方を消せなかった | `BluetoothDevice.registered` |
 | 未登録の機器は、A2DP Sink の UUID が無くても種別が Audio/Video なら一覧に出す | 探索の応答に UUID を載せない機器がある。UUID だけで絞ると Technics EAH-AZ100 が一覧に出ず、ペアリングできなかった | `_is_audio_video_class` |
 | 止まった Bluetooth チップはドライバの付け直しで復旧する | 再生中にチップが `hardware error` で止まると HCI Reset に応答せず、電源の入れ直しでは戻らなかった。ファームウェアを読み込み直す必要がある | `scripts/kotone-bluetooth-recover` |
 | Bluetooth は bluetoothctl を使わず D-Bus を直接使う | 対話前提の作りで出力の解析が不安定だった（エージェント登録の取りこぼし） | `bluetooth.py` |

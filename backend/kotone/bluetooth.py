@@ -81,6 +81,17 @@ class BluetoothDevice:
     #: 音を受け取れる機器か（A2DP Sink を持つか、種別が Audio/Video）
     audio: bool
 
+    @property
+    def registered(self) -> bool:
+        """BlueZ に登録が残っている機器か（画面の「登録済みの機器」）。
+
+        ``Paired`` だけでは判定しない。チップの停止と復旧（2026-10-31）の後、
+        Pi の機器はすべてリンクキーの無い ``Paired: no`` / ``Trusted: yes`` に
+        なった。それでも接続はでき、登録も残っている。``Paired`` で分けると
+        すべて「近くの機器」に並び、削除する手段が無かった。
+        """
+        return self.paired or self.bonded or self.trusted
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "address": self.address,
@@ -92,6 +103,7 @@ class BluetoothDevice:
             "icon": self.icon,
             "rssi": self.rssi,
             "audio": self.audio,
+            "registered": self.registered,
         }
 
 
@@ -153,19 +165,19 @@ class BluetoothManager:
     # ------------------------------------------------------------ 一覧
 
     async def devices(self, *, audio_only: bool = True) -> list[BluetoothDevice]:
-        """既知の機器を返す。接続中・ペアリング済みを先に並べる。"""
+        """既知の機器を返す。接続中・登録済みを先に並べる。"""
         async with _bus() as bus:
             found = []
             for _path, props in await _devices(bus):
                 device = _to_device(props)
-                if audio_only and not device.audio and not device.paired:
+                if audio_only and not device.audio and not device.registered:
                     continue   # 音を出せない周辺機器は隠す（時計・タグなど）
                 found.append(device)
 
         found.sort(
             key=lambda d: (
                 not d.connected,
-                not d.paired,
+                not d.registered,
                 -(d.rssi if d.rssi is not None else -999),
                 d.name.lower(),
             )
@@ -236,7 +248,11 @@ class BluetoothManager:
         return await self.device(address)
 
     async def forget(self, address: str) -> None:
-        """ペアリングを解除する（機器側でも解除が必要なことがある）。"""
+        """登録を削除する（機器側でも解除が必要なことがある）。
+
+        BlueZ の ``RemoveDevice`` は、接続中なら切断してから、保存済みの
+        リンクキーや信頼済みの印ごと記録を消す。
+        """
         async with _bus() as bus:
             adapter = await _require_adapter(bus)
             path = await _device_path(bus, address)

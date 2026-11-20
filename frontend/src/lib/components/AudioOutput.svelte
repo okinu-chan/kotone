@@ -24,8 +24,14 @@
   const qualitySpec = $derived(
     settings.specs.find((spec) => spec.key === 'bluetooth_prefer_quality') ?? null,
   );
-  const paired = $derived(bt.devices.filter((d) => d.paired));
-  const nearby = $derived(bt.devices.filter((d) => !d.paired));
+  /**
+   * BlueZ に登録が残っている機器か。`paired` だけでは分けない。チップの復旧後は
+   * リンクキーの無い「信頼済みだけ」の登録になり、すべて「近くの機器」に並んで
+   * 削除できなかった（古いバックエンドは `registered` を返さないので `paired` で代用）
+   */
+  const isRegistered = (d) => d.registered ?? d.paired;
+  const paired = $derived(bt.devices.filter(isRegistered));
+  const nearby = $derived(bt.devices.filter((d) => !isRegistered(d)));
 
   async function load() {
     try {
@@ -65,7 +71,7 @@
     try {
       const result = await api.btScan(12);
       bt = { ...bt, devices: result.devices };
-      const found = result.devices.filter((d) => !d.paired).length;
+      const found = result.devices.filter((d) => !isRegistered(d)).length;
       toast.info(found ? `${found} 件見つかりました` : '新しい機器は見つかりませんでした');
     } catch (error) {
       toast.error(error.detail || String(error));
@@ -98,7 +104,7 @@
     const device = confirmForget;
     confirmForget = null;
     if (!device) return;
-    await run(device.address, `「${device.name}」のペアリングを解除しました`, () =>
+    await run(device.address, `「${device.name}」の登録を削除しました`, () =>
       api.btForget(device.address),
     );
   }
@@ -191,6 +197,8 @@
                     未接続
                   {/if}
                 </span>
+                <!-- 同じ機種を買い替えると同じ名前が並ぶ。見分けられるようにアドレスを出す -->
+                <span class="address dim">{device.address}</span>
               </span>
               <div class="row-actions">
                 {#if device.connected}
@@ -201,7 +209,7 @@
                           onclick={() => connect(device)}>接続</button>
                 {/if}
                 <button class="danger" disabled={busy === device.address}
-                        onclick={() => (confirmForget = device)}>解除</button>
+                        onclick={() => (confirmForget = device)}>削除</button>
               </div>
             </li>
           {/each}
@@ -239,14 +247,15 @@
   {/if}
 </section>
 
-<Modal open={confirmForget !== null} title="ペアリングを解除しますか？">
-  <p class="confirm-lead">「{confirmForget?.name ?? ''}」の登録を消します。</p>
+<Modal open={confirmForget !== null} title="登録を削除しますか？">
+  <p class="confirm-lead">「{confirmForget?.name ?? ''}」の登録を KOTONE から消します。</p>
+  <p class="confirm-address dim">{confirmForget?.address ?? ''}</p>
   <p class="confirm-note dim">
-    もう一度使うには、機器をペアリングモードにして登録し直す必要があります。
+    接続中なら切断します。もう一度使うには、機器をペアリングモードにして登録し直す必要があります。
   </p>
   {#snippet footer()}
     <button class="ghost" onclick={() => (confirmForget = null)}>取消</button>
-    <button class="danger" onclick={forget}>解除</button>
+    <button class="danger" onclick={forget}>削除</button>
   {/snippet}
 </Modal>
 
@@ -343,6 +352,17 @@
 
   .state {
     font-size: var(--fs-sm);
+  }
+
+  .address,
+  .confirm-address {
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+  }
+
+  .confirm-address {
+    margin: -4px 0 10px;
   }
 
   .row-actions {

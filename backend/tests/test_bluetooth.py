@@ -97,3 +97,53 @@ def test_guard_turns_unexpected_errors_into_http_errors() -> None:
         asyncio.run(_guard(fail()))
     assert caught.value.status_code == 502
     assert "Not Ready" in caught.value.detail
+
+
+def test_trusted_without_link_key_is_registered() -> None:
+    """チップの復旧後の Pi の状態（2026-11-20 の bluetoothctl info）。
+
+    リンクキーが無く ``Paired: no`` でも、信頼済みなら登録済みとして扱う。
+    そうしないと「近くの機器」に並び、削除できない。
+    """
+    device = _to_device(_props(
+        Name=Variant("s", "Technics EAH-AZ100"),
+        Class=Variant("u", 0x00240404),
+        Paired=Variant("b", False),
+        Bonded=Variant("b", False),
+        Trusted=Variant("b", True),
+    ))
+    assert not device.paired
+    assert device.registered
+    assert device.as_dict()["registered"] is True
+
+
+def test_discovered_device_is_not_registered() -> None:
+    """探索で見つかっただけの機器は登録済みではない。"""
+    device = _to_device(_props(Class=Variant("u", 0x00240404)))
+    assert not device.registered
+
+
+def test_forget_removes_device_from_adapter(monkeypatch) -> None:
+    """登録の削除は、アダプタの RemoveDevice に機器のパスを渡す。"""
+    calls = []
+
+    async def adapter(_bus):
+        return "/org/bluez/hci0"
+
+    async def device_path(_bus, address):
+        assert address == "BC:3E:0B:35:5C:61"
+        return "/org/bluez/hci0/dev_BC_3E_0B_35_5C_61"
+
+    async def call(_bus, path, iface, method, signature=None, value=None, **_kw):
+        calls.append((path, iface, method, signature, value))
+
+    monkeypatch.setattr(bluetooth, "_bus", _FakeBus)
+    monkeypatch.setattr(bluetooth, "_require_adapter", adapter)
+    monkeypatch.setattr(bluetooth, "_device_path", device_path)
+    monkeypatch.setattr(bluetooth, "_call", call)
+
+    asyncio.run(BluetoothManager().forget("BC:3E:0B:35:5C:61"))
+    assert calls == [(
+        "/org/bluez/hci0", bluetooth.ADAPTER_IFACE, "RemoveDevice", "o",
+        "/org/bluez/hci0/dev_BC_3E_0B_35_5C_61",
+    )]
