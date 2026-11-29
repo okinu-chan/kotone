@@ -149,9 +149,27 @@ async def test_arms_oneshot_when_next_song_changes_rate(db, settings) -> None:
     assert ctrl._format_stop == ("100", "101")
 
 
-async def test_bit_depth_change_also_arms(db, settings) -> None:
-    """MPD はビット深度が変わっても出力を開き直す。"""
-    mpd = QueueMPD(["44100:16:2", "44100:24:2"])
+async def test_bit_depth_change_alone_does_not_arm(db, settings) -> None:
+    """レートが同じなら、MPD は 24bit と 16bit の曲間で機器を開き直さない（実機）。"""
+    mpd = QueueMPD(["44100:24:2", "44100:16:2"])
+    ctrl = _controller(mpd, db, settings)
+
+    await _observe(ctrl)
+
+    assert mpd.single == "0"
+
+
+async def test_channel_change_arms(db, settings) -> None:
+    mpd = QueueMPD(["44100:16:1", "44100:16:2"])
+    ctrl = _controller(mpd, db, settings)
+
+    await _observe(ctrl)
+
+    assert mpd.single == "oneshot"
+
+
+async def test_dsd_to_pcm_arms(db, settings) -> None:
+    mpd = QueueMPD(["dsd64:2", "44100:16:2"])
     ctrl = _controller(mpd, db, settings)
 
     await _observe(ctrl)

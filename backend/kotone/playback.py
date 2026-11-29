@@ -760,7 +760,7 @@ class PlaybackController:
         そこで「無音のまま先行再生してデバイスと DAC を起こし、
         ロックが済んでから曲頭へ戻す」ことで、先頭を必ず鳴らす。
         再生中で、同じ形式の曲へ移るだけならデバイスは開いたままなので行わない。
-        形式（サンプリングレート・ビット深度・チャンネル数）の違う曲へ移るときは、
+        形式（サンプリングレート・チャンネル数）の違う曲へ移るときは、
         MPD がデバイスを開き直し、DAC も同期し直すので、停止からと同じく行う
         （USB DAC 直結でも DDC 経由でも、レートが変われば同期し直しは避けられない）。
 
@@ -1350,14 +1350,24 @@ _OPEN_FAILED = re.compile(r'Failed to open "([^"]+)"')
 
 
 def _format_differs(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
-    """2 曲の形式（MPD の Format、例 ``44100:16:2``）が違うか。
+    """2 曲で、DAC が同期し直す形式の違いがあるか。
 
-    MPD は形式が変わると出力を開き直す。分からない曲があれば違わないとみなす
-    （ウォームアップを入れる根拠が無い）。
+    MPD の Format（例 ``44100:16:2``、DSD は ``dsd64:2``）のうち、サンプリング
+    レート（DSD なら ``dsd64`` など）とチャンネル数を比べる。ビット深度は比べない。
+    44.1 kHz の 24bit から 16bit へのギャップレスの曲間で、MPD は ALSA の機器を
+    開いたまま続けた（どちらも S32_LE で送る。2026-11-29、実機の trigger_time で確認）。
+    分からない曲があれば違わないとみなす（ウォームアップを入れる根拠が無い）。
     """
-    fa = (a or {}).get("format")
-    fb = (b or {}).get("format")
+    fa = _rate_and_channels((a or {}).get("format"))
+    fb = _rate_and_channels((b or {}).get("format"))
     return bool(fa and fb and fa != fb)
+
+
+def _rate_and_channels(value: str | None) -> tuple[str, str] | None:
+    parts = (value or "").split(":")
+    if len(parts) < 2 or not parts[0]:
+        return None
+    return parts[0], parts[-1]
 
 
 def _did_not_start(status: dict[str, Any]) -> bool:
