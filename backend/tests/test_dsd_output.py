@@ -47,6 +47,9 @@ class _Outputs:
         self.applied.append(mode)
         return self.swap
 
+    async def restore_if_none(self, mode: str) -> None:
+        return None
+
 
 def _gains(paths: list[str], gain: float = -6.0) -> FakeRepo:
     return FakeRepo({
@@ -433,6 +436,67 @@ async def test_without_the_variant_pcm_mode_stays_on_usb_dac() -> None:
 
     assert mpd.enabled() == ["USB DAC"]
     assert not (await controller.active())["dsd_pcm"]
+
+
+# ------------------------------------------- MPD の再起動で出力が無くなったとき
+
+
+def _all_disabled(mpd: OutputsMPD) -> None:
+    for item in mpd.items:
+        item["outputenabled"] = "0"
+
+
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("pcm", ["USB DAC (PCM)"]), ("native", ["USB DAC"]),
+])
+async def test_restores_usb_dac_when_mpd_comes_back_with_none(mode, expected) -> None:
+    """MPD は再起動すると enabled "no" の出力を有効に戻さない（実機）。"""
+    mpd = OutputsMPD(active="USB DAC (PCM)")
+    controller = OutputController(mpd)
+    await controller.list()          # 動いている間に見ていた
+    _all_disabled(mpd)               # MPD が再起動した
+
+    restored = await controller.restore_if_none(mode)
+
+    assert restored is not None and restored["name"] == "USB DAC"
+    assert mpd.enabled() == expected
+
+
+async def test_restores_bluetooth_if_that_was_in_use() -> None:
+    mpd = OutputsMPD(active="Bluetooth")
+    controller = OutputController(mpd)
+    await controller.list()
+    _all_disabled(mpd)
+
+    await controller.restore_if_none("pcm")
+
+    assert mpd.enabled() == ["Bluetooth"]
+
+
+async def test_fresh_start_falls_back_to_usb_dac() -> None:
+    """KOTONE ごと起動し直したときは、何で聴いていたか分からないので USB DAC。"""
+    mpd = OutputsMPD(active="none")
+
+    await OutputController(mpd).restore_if_none("pcm")
+
+    assert mpd.enabled() == ["USB DAC (PCM)"]
+
+
+async def test_leaves_an_enabled_output_alone() -> None:
+    mpd = OutputsMPD(active="Bluetooth")
+
+    assert await OutputController(mpd).restore_if_none("pcm") is None
+    assert mpd.log == []
+
+
+async def test_connecting_restores_the_output(db, settings) -> None:
+    """接続のたびに通る apply_dsd_output で戻す。"""
+    mpd = OutputsMPD(active="none")
+    ctrl = _ctrl(db, settings, FakeMPD(state="pause"), OutputController(mpd))
+
+    await ctrl.apply_dsd_output()
+
+    assert mpd.enabled() == ["USB DAC (PCM)"]
 
 
 # ------------------------------------------------------------ 形式の表示

@@ -52,6 +52,8 @@ DSD_OUTPUT_MODES: tuple[str, ...] = ("pcm", "native", "dop")
 class OutputController:
     def __init__(self, mpd: MPDConnection) -> None:
         self.mpd = mpd
+        #: 最後に有効だった出力が Bluetooth か（MPD の再起動で全部無効になったときに戻す先）
+        self._last_bluetooth = False
 
     async def _raw(self) -> list[dict[str, Any]]:
         """MPD の出力を、隠している USB DAC (PCM) も含めてそのまま返す。"""
@@ -85,7 +87,35 @@ class OutputController:
                 entry["enabled"] = item["enabled"] or entry["dsd_pcm"]
                 entry["dop"] = item["attributes"].get("dop") == "1"
             result.append(entry)
+        active = next((entry for entry in result if entry["enabled"]), None)
+        if active is not None:
+            self._last_bluetooth = bool(active["bluetooth"])
         return result
+
+    async def restore_if_none(self, dsd_mode: str) -> dict[str, Any] | None:
+        """有効な出力が 1 つも無ければ、最後に使っていた出力を有効にする。
+
+        MPD は再起動すると、状態ファイルに有効と書いてあっても、mpd.conf で
+        ``enabled "no"`` の出力を有効に戻さない（状態ファイルは無効にする向き
+        にしか効かない。2026-11-29、MPD 0.24.4 で確認）。USB DAC (PCM) と
+        Bluetooth はどちらも ``enabled "no"`` なので、PCM 変換（既定）か
+        Bluetooth で聴いていると、MPD の再起動や Pi の再起動のあと出力が
+        1 つも無くなり、「All audio outputs are disabled」で鳴らなくなっていた。
+
+        戻す先は、この KOTONE が最後に見た出力（Bluetooth か USB DAC か）。
+        KOTONE ごと起動し直したときは分からないので USB DAC にする。戻したら
+        その出力を返す。何もしなければ None。
+        """
+        items = await self.list()
+        if not items or any(item["enabled"] for item in items):
+            return None
+        target = next((item for item in items if item["bluetooth"] == self._last_bluetooth),
+                      None)
+        if target is None:
+            target = next((item for item in items if not item["bluetooth"]), items[0])
+        await self.select(target["id"], dsd_mode=dsd_mode)
+        log.warning("MPD の出力がすべて無効だったので「%s」を有効にしました", target["name"])
+        return target
 
     async def select(self, output_id: int, *, dsd_mode: str = "native") -> list[dict[str, Any]]:
         """指定した出力だけを有効にする。

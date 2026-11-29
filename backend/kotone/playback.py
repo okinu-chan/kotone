@@ -939,6 +939,9 @@ class PlaybackController:
             return
         async with self._dsd_lock:
             mode = self.settings.get("dsd_output") or "pcm"
+            # MPD を再起動すると、出力が 1 つも有効でない状態で立ち上がる
+            # （OutputController.restore_if_none）。接続のたびにここを通る
+            await self.outputs.restore_if_none(mode)
             status = await self.mpd.status()
             reopen = False
             if status.get("state") == "play":

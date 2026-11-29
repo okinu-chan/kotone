@@ -732,6 +732,11 @@ Bluetooth 出力は、そのレートに固定します（`allowed_formats`。�
     有効なら「USB DAC」が有効と見せ、`dsd_pcm`（PCM 変換側か）と `dop` を添えます。
     「USB DAC (PCM)」を直接選ぶことはできません。
   - Bluetooth 出力は bluez-alsa の `bluealsa` デバイスで、「最後に接続した機器」を指します。
+  - **出力が 1 つも有効でないとき**（`OutputController.restore_if_none`）: MPD に接続するたび
+    （DSD の出力方式の反映 `apply_dsd_output` の最初）に確かめ、最後に有効だった出力を
+    有効にします。Bluetooth だったなら Bluetooth、それ以外か分からないとき（KOTONE ごと
+    起動したとき）は USB DAC です。USB DAC は DSD の出力方式に合うほうを選びます。
+    最後に有効だった出力は KOTONE のメモリにだけ持ちます（一覧を作るたびに更新）。
 - 機器の探索・ペアリング・接続は BlueZ の D-Bus API を直接使います。
   一覧に出すのは、音を出せる機器と、登録済みの機器です。音を出せる機器とは、
   A2DP Sink の UUID を持つ機器か、機器の種別（Class of Device）の大分類が
@@ -1018,9 +1023,10 @@ npm run build
     （dmesg に切断・再認識が無い）。
   - 曲の終わりで止めるたびに、カーネルが `xhci_hcd ... ERROR Transfer event for disabled endpoint
     slot 3 ep 1` を 1 回出した。KA17 でも止めたときに出ていた。
-  - `mpd.conf` を書き換えて MPD を再起動すると、2 回とも出力が 3 つとも無効の状態で立ち上がった
-    （状態ファイルには「USB DAC (PCM)」が有効と書かれていた）。原因は調べていない。KOTONE の
-    出力の選択（`POST /api/outputs/select`）で戻った。
+  - MPD を再起動すると、出力が 3 つとも無効の状態で立ち上がった（3 回とも。KOTONE が接続する
+    前の、起動の 0.06 秒後から）。状態ファイルには「USB DAC (PCM)」が有効と書かれていた。
+    `mpd.conf` で `enabled "no"` の出力（「USB DAC (PCM)」と「Bluetooth」）は、状態ファイルで
+    有効になっていても有効に戻らない。状態ファイルの 0 は効く（「USB DAC」は無効になった）。
 - Technics EAH-AZ100 は、ペアリングモードでの探索に対して名前と種別
   （`Class: 0x00240404`、Audio/Video のヘッドセット）だけを返し、サービス UUID を
   1 つも返さない（2026-10-15、未ペアリングの状態で確認）。
@@ -1098,6 +1104,7 @@ npm run build
 | Bluetooth へ送る形式を、接続中のレートに固定する | bluez-alsa のプラグインは、求められたレートが違うと接続を設定し直す。NW-ZX300 はこれを拒否し（AVDTP OPEN を Bad State で拒否）、接続の表示を残したまま音が出なくなった | `_match_bluetooth_stream` |
 | 再生できなかった理由を画面に出し、始まらなかったときはシークしない | MPD は出力を開けないと黙って一時停止するだけ。しかもシークするとエラーが消える | `describe_mpd_error`、`_did_not_start` |
 | 接続中のコーデック名を表示する | 何のコーデックで繋がっているか、機器側で分からない機種が多い | `NowPlaying.svelte` |
+| MPD に接続するたびに、出力が 1 つも有効でなければ、最後に使っていた出力を KOTONE が有効にする（`mpd.conf` の `enabled "no"` は外さない） | MPD は再起動すると `enabled "no"` の出力を有効に戻さない（7.4 節）。既定の PCM 変換で聴いていると、MPD や Pi を再起動するたびに鳴らなくなっていた。`enabled "no"` を外すと、状態ファイルの無い初回の起動で同じ機器を指す 2 つの USB 出力が両方有効になる | `restore_if_none` |
 | DSD の PCM 変換は、同じ USB DAC を指す 2 つ目の出力（`dsd2pcm` フィルタ付き）で行い、切り替えは出力の有効／無効で行う | 出力側の形式指定で PCM にすると変換が音量より後ろになり、音量が効かない。デコーダを替える方法（dsf / dsdiff のデコーダを無効にして FFmpeg で読む）は音量が効くが、MPD の再起動が要り、KOTONE には root の権限が無い。出力の切り替えなら実行時にできる（7.4 節） | `outputs.py`、`config/mpd.conf.template` |
 | ネイティブと DoP の切り替えは、出力属性 `dop` を `outputset` で変える | `mpd.conf` の書き換えと MPD の再起動が要らない。次に出力を開いたときから効くことを実測した | `OutputController.apply_dsd_mode` |
 | DAC へ送っている形式は、MPD の `audio` ではなく ALSA の hw_params から決める | MPD の `audio` は DoP でもネイティブでも `dsd64:2` で、DAC へ何が届いているかは分からない | `read_alsa_hw_params`、`describe_output_format` |
