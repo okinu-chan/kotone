@@ -1010,6 +1010,17 @@ npm run build
   - KA17 を使っている間に、カーネルが snd-usb-audio の警告を出したことがある（
     `URB ... submitted while active`、`Unable to submit urb #6: -16`、曲を切り替えていた
     ときに 1 回）。音に出たかは分からない。
+- **E50 II の USB 直結で、形式が変わる曲間（2026-11-29、KOTONE f14157d、ウォームアップ 600 ms）:**
+  - 44.1k → 96k → 44.1k の曲の変わり目、96k への曲戻し、44.1k への曲送りのどれも、音量 0 のまま
+    機器を開き直し、ウォームアップのあとで曲頭へ戻ってから音量を戻した（10 ms おきの `status` と
+    hw_params で確認）。利用者が聴いて、どの曲間でも曲頭が欠けなかった。
+  - レートが変わっても E50 II は USB から切断されず、ALSA の PCM を開き直すだけだった
+    （dmesg に切断・再認識が無い）。
+  - 曲の終わりで止めるたびに、カーネルが `xhci_hcd ... ERROR Transfer event for disabled endpoint
+    slot 3 ep 1` を 1 回出した。KA17 でも止めたときに出ていた。
+  - `mpd.conf` を書き換えて MPD を再起動すると、2 回とも出力が 3 つとも無効の状態で立ち上がった
+    （状態ファイルには「USB DAC (PCM)」が有効と書かれていた）。原因は調べていない。KOTONE の
+    出力の選択（`POST /api/outputs/select`）で戻った。
 - Technics EAH-AZ100 は、ペアリングモードでの探索に対して名前と種別
   （`Class: 0x00240404`、Audio/Video のヘッドセット）だけを返し、サービス UUID を
   1 つも返さない（2026-10-15、未ペアリングの状態で確認）。
