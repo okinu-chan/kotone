@@ -114,6 +114,9 @@ class OutputController:
         if target is None:
             target = next((item for item in items if not item["bluetooth"]), items[0])
         await self.select(target["id"], dsd_mode=dsd_mode)
+        # MPD は起動時に一時停止の状態を戻すとき、出力が無いことを error に残す
+        # （実機で「All audio outputs are disabled」）。戻したので消す。残すと画面に出る
+        await self.mpd.command("clearerror")
         log.warning("MPD の出力がすべて無効だったので「%s」を有効にしました", target["name"])
         return target
 

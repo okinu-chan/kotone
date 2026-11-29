@@ -736,6 +736,7 @@ Bluetooth 出力は、そのレートに固定します（`allowed_formats`。�
     （DSD の出力方式の反映 `apply_dsd_output` の最初）に確かめ、最後に有効だった出力を
     有効にします。Bluetooth だったなら Bluetooth、それ以外か分からないとき（KOTONE ごと
     起動したとき）は USB DAC です。USB DAC は DSD の出力方式に合うほうを選びます。
+    戻したら MPD の error を消します（起動時に MPD が「All audio outputs are disabled」を残すため）。
     最後に有効だった出力は KOTONE のメモリにだけ持ちます（一覧を作るたびに更新）。
 - 機器の探索・ペアリング・接続は BlueZ の D-Bus API を直接使います。
   一覧に出すのは、音を出せる機器と、登録済みの機器です。音を出せる機器とは、
@@ -1027,6 +1028,7 @@ npm run build
     前の、起動の 0.06 秒後から）。状態ファイルには「USB DAC (PCM)」が有効と書かれていた。
     `mpd.conf` で `enabled "no"` の出力（「USB DAC (PCM)」と「Bluetooth」）は、状態ファイルで
     有効になっていても有効に戻らない。状態ファイルの 0 は効く（「USB DAC」は無効になった）。
+    一時停止の状態で立ち上がった MPD の status には `error: All audio outputs are disabled` が残る。
 - Technics EAH-AZ100 は、ペアリングモードでの探索に対して名前と種別
   （`Class: 0x00240404`、Audio/Video のヘッドセット）だけを返し、サービス UUID を
   1 つも返さない（2026-10-15、未ペアリングの状態で確認）。

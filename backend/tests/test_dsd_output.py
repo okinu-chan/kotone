@@ -460,6 +460,8 @@ async def test_restores_usb_dac_when_mpd_comes_back_with_none(mode, expected) ->
 
     assert restored is not None and restored["name"] == "USB DAC"
     assert mpd.enabled() == expected
+    # 起動時に MPD が残した「出力が無い」エラーを消す
+    assert mpd.log[-1] == ("clearerror",)
 
 
 async def test_restores_bluetooth_if_that_was_in_use() -> None:
