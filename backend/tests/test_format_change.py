@@ -7,6 +7,8 @@ MPD の ``single oneshot`` で前の曲の終わりに止め、ウォームア�
 
 from __future__ import annotations
 
+import asyncio
+
 from kotone.db import Database
 from kotone.events import EventBus
 from kotone.playback import PlaybackController
@@ -340,3 +342,30 @@ async def test_start_with_warmup_while_playing_same_rate(db, settings) -> None:
     await ctrl._start_with_warmup(2)
 
     assert mpd.kinds == ["play"]
+
+
+# ------------------------------------- ウォームアップ中に届く曲の変わった知らせ
+
+
+async def test_song_change_event_during_warmup_keeps_silence(db, settings) -> None:
+    """ウォームアップが別の曲へ移ると、その知らせが無音の最中に届く。
+
+    以前はここで曲の変わり目の音量フェードが始まり、曲頭へ戻す前に 0 から
+    100 まで上がって、先行再生が聴こえていた（2026-11-29、実機で観測）。
+    """
+    mpd = QueueMPD(["44100:16:2", "44100:16:2"], state="pause")
+    ctrl = _controller(mpd, db, settings, warmup_ms=30)
+    ctrl._last_song_id = "100"
+    original_play = mpd.play
+
+    async def play_and_notify(position=None):  # noqa: ANN001
+        await original_play(position)
+        await ctrl._on_mpd_event({"player"})    # idle の知らせが sleep 中に届く
+        await asyncio.sleep(0.05)               # フェードが走るなら走りきる時間
+
+    mpd.play = play_and_notify
+    await ctrl._start_with_warmup(1)
+
+    seek_at = mpd.calls.index(("seek", 0))
+    assert [c for c in mpd.calls[:seek_at] if c[0] == "setvol"] == [("setvol", 0)]
+    assert mpd.volume == 100     # 曲頭へ戻したあとで音量を入れる

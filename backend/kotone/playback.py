@@ -137,6 +137,8 @@ class PlaybackController:
         #: 次の曲で DAC へ送る形式が変わるので、今の曲の終わりで止まるよう
         #: 構えた曲の組（今の曲の ID, 次の曲の ID）。_sync_format_change_stop を参照
         self._format_stop: tuple[str, str] | None = None
+        #: 曲頭のウォームアップの無音の最中か（曲が変わった知らせで音量を戻さない）
+        self._warming_up = False
         self._last_song_id: str | None = None
         # 一時停止した位置と、そのときの曲（再開時のズレ補正に使う）
         self._paused_at: float | None = None
@@ -250,6 +252,15 @@ class PlaybackController:
                 if self.order_mode == "random":
                     await self._top_up_random_queue(await self.mpd.status())
                 return
+
+        if self._warming_up:
+            # ウォームアップの無音の最中に、そのウォームアップが鳴らし始めた曲の
+            # 知らせが届いた。ここで音量を戻すと、曲頭へ戻す前の先行再生が
+            # 聴こえてしまう（実機で 0 → 100 のフェードが曲頭へ戻る前に終わって
+            # いた）。音量はウォームアップの最後に入れる
+            if self.order_mode == "random":
+                await self._top_up_random_queue(status)
+            return
 
         await self._apply_loudness(status, fade=SONG_CHANGE_FADE_SECONDS)
         if self.order_mode == "random":
@@ -784,6 +795,7 @@ class PlaybackController:
             # 送る前に記録する（_return_to_scope_top と同じ）
             self._cancel_fade()
             self._expected_volume = 0
+            self._warming_up = True
             await self._send_volume(0)
             await self.mpd.play(position)
             await asyncio.sleep(warmup_ms / 1000)
@@ -793,9 +805,11 @@ class PlaybackController:
                 await self.mpd.seek(0)
         finally:
             # 音量は「元の値」ではなく、いま鳴っている曲に対する実効音量を
-            # 計算し直して設定する。ウォームアップ中の sleep で idle イベントが
-            # 走り、_apply_loudness が既に正しい値を入れていることがあるため、
-            # 元の値へ戻すとそれを上書きしてしまう。
+            # 計算し直して設定する。ウォームアップの間に曲が変わっている
+            # （play で別の曲へ移った）ので、元の値は前の曲のもの。
+            # 曲が変わった知らせでは音量を戻さないので（_on_song_changed）、
+            # ここで入れる。
+            self._warming_up = False
             await self._apply_loudness(await self.mpd.status())
 
     def _warmup_ms(self) -> int:
