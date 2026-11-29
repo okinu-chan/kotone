@@ -134,6 +134,9 @@ class PlaybackController:
         self._dsd_lock = asyncio.Lock()
         #: DSD の終わり際に次の PCM の曲の音量を入れる見張り（DSD_HANDOVER_SECONDS）
         self._handover_task: asyncio.Task[None] | None = None
+        #: 次の曲で DAC へ送る形式が変わるので、今の曲の終わりで止まるよう
+        #: 構えた曲の組（今の曲の ID, 次の曲の ID）。_sync_format_change_stop を参照
+        self._format_stop: tuple[str, str] | None = None
         self._last_song_id: str | None = None
         # 一時停止した位置と、そのときの曲（再開時のズレ補正に使う）
         self._paused_at: float | None = None
@@ -201,6 +204,9 @@ class PlaybackController:
                 await self._reconcile_external_volume()
             if "player" in subsystems:
                 await self._on_song_changed()
+            if subsystems & {"player", "playlist", "options"}:
+                # 曲・キュー・再生順が変わると「次の曲」も変わりうる
+                await self._sync_format_change_stop()
 
             # フェード中の mixer イベントは自分の setvol が生んだもの。UI に出る
             # 音量（user_volume）は動いていないので、1 段ごとに状態を配信しても
@@ -217,6 +223,9 @@ class PlaybackController:
 
     async def _on_song_changed(self) -> None:
         status = await self.mpd.status()
+        # 曲の終わりで止めた（_sync_format_change_stop）のか、一時停止中に
+        # 曲を移したのかを見分けるため、更新される前の状態を控える
+        was_playing = self._last_play_state == "play"
         if await self._return_to_scope_top(status):
             return
 
@@ -229,7 +238,18 @@ class PlaybackController:
             ):
                 await self._apply_loudness(status)
             return
+        previous_id = self._last_song_id
         self._last_song_id = song_id
+
+        if was_playing and self._stopped_for_format_change(status, previous_id):
+            # 前の曲の終わりで止めてある。ウォームアップしてから鳴らす
+            position = _int_or_none(status.get("song"))
+            if position is not None:
+                log.info("出力の形式が変わるので、ウォームアップしてから次の曲を鳴らします")
+                await self._start_with_warmup(position)
+                if self.order_mode == "random":
+                    await self._top_up_random_queue(await self.mpd.status())
+                return
 
         await self._apply_loudness(status, fade=SONG_CHANGE_FADE_SECONDS)
         if self.order_mode == "random":
@@ -495,7 +515,14 @@ class PlaybackController:
             return
         # 次に鳴る曲は MPD が決めている（シャッフルでも nextsong で分かる）。
         # 曲送りは出力バッファを捨てるので、送る前に音量を合わせておく
-        await self._preset_loudness(_int_or_none(status.get("nextsong")))
+        target = _int_or_none(status.get("nextsong"))
+        await self._preset_loudness(target)
+        if (target is not None and status.get("state") == "play"
+                and await self._format_changes_to(target)):
+            # 形式の違う曲へ移ると DAC が同期し直すので、曲頭をウォームアップで守る。
+            # play(nextsong) は next と同じ曲へ移る（ランダムでもキューの次の 1 曲）
+            await self._start_with_warmup(target)
+            return
         # ランダム（重複あり）ではキューに次の 1 曲が入っているので、通常の
         # next で進める。進んだ後のイベントで補充される。
         await self.mpd.next()
@@ -544,6 +571,11 @@ class PlaybackController:
                     length = _int_or_none(status.get("playlistlength")) or 0
                     target = length - 1 if self.repeat_mode == "range" else -1
                 await self._preset_loudness(target)
+                if (target >= 0 and status.get("state") == "play"
+                        and await self._format_changes_to(target)):
+                    # 曲送りと同じく、形式の違う曲へ戻るときは曲頭を守る
+                    await self._start_with_warmup(target)
+                    return
         await self.mpd.previous()
 
     async def seek(self, seconds: float) -> None:
@@ -716,7 +748,10 @@ class PlaybackController:
 
         そこで「無音のまま先行再生してデバイスと DAC を起こし、
         ロックが済んでから曲頭へ戻す」ことで、先頭を必ず鳴らす。
-        既にデバイスが開いている（再生中／一時停止中）場合は不要なので行わない。
+        再生中で、同じ形式の曲へ移るだけならデバイスは開いたままなので行わない。
+        形式（サンプリングレート・ビット深度・チャンネル数）の違う曲へ移るときは、
+        MPD がデバイスを開き直し、DAC も同期し直すので、停止からと同じく行う
+        （USB DAC 直結でも DDC 経由でも、レートが変われば同期し直しは避けられない）。
 
         Bluetooth では行わない。A2DP にサンプリングレートを追従させる必要は
         無く、逆に曲頭へ戻すシークがストリームの取り直し（bluealsa の
@@ -730,15 +765,15 @@ class PlaybackController:
         # 出力バッファは play の直後に一気に埋まる。埋まる前に音量を入れる
         await self._preset_loudness(position)
 
-        warmup_ms = int(self.settings.get("startup_warmup_ms") or 0)
+        warmup_ms = self._warmup_ms()
         if (warmup_ms <= 0 or await self._bluetooth_output()
                 or await self._dsd_bypass(await self._path_at(position))):
             await self.mpd.play(position)
             return
 
         status = await self.mpd.status()
-        if status.get("state") == "play":
-            # デバイスは既に開いている。曲間は MPD の gapless に任せる
+        if status.get("state") == "play" and not await self._format_changes_to(position):
+            # デバイスは開いたまま使える。曲間は MPD の gapless に任せる
             await self.mpd.play(position)
             return
 
@@ -762,6 +797,87 @@ class PlaybackController:
             # 走り、_apply_loudness が既に正しい値を入れていることがあるため、
             # 元の値へ戻すとそれを上書きしてしまう。
             await self._apply_loudness(await self.mpd.status())
+
+    def _warmup_ms(self) -> int:
+        return int(self.settings.get("startup_warmup_ms") or 0)
+
+    async def _format_changes_to(self, position: int) -> bool:
+        """キューの ``position`` の曲へ移ると、DAC へ送る形式が変わるか。"""
+        try:
+            current = await self.mpd.current_song()
+            target = await self.mpd.song_at(position)
+        except MPDUnavailable:
+            return False
+        return _format_differs(current, target)
+
+    async def _sync_format_change_stop(self) -> None:
+        """次の曲で形式が変わるなら、今の曲の終わりで止まるよう MPD に構えさせる。
+
+        曲の自然な変わり目で形式が変わると、MPD は出力を開き直して次の曲を
+        そのまま鳴らす。DAC が同期し直すあいだ（E50 II で数百 ms）は音が出ず、
+        プリギャップの短い曲では先頭が欠ける。変わり目は MPD の中で起きる
+        ので、曲が変わったと知ってから無音にしても間に合わない。
+
+        そこで MPD の ``single oneshot`` で今の曲の終わりに止めておく。MPD 0.24.4
+        では次の曲の先頭で一時停止になる（実機で確認）。止まったところで
+        :meth:`_on_song_changed` がウォームアップしてから鳴らす。
+
+        条件が崩れたら（キューや再生順が変わって次の曲が変わったなど）構えを
+        解く。single はリピート（1 曲）の設定どおりに戻す。
+        """
+        status = await self.mpd.status()
+        armed = self._format_stop
+        if (armed is not None and self._last_song_id == armed[0]
+                and status.get("state") == "pause" and status.get("songid") == armed[1]):
+            # 構えたとおりに止まったが、曲が変わったこと（player）をまだ処理して
+            # いない。single が 0 に戻った知らせ（options）が先に届いたときに起きる。
+            # 構えを残しておき、_on_song_changed に任せる
+            return
+        target = await self._format_stop_target(status)
+        self._format_stop = target
+        single = str(status.get("single", "0"))
+        if target is not None:
+            if single != "oneshot":
+                await self.mpd.set_single_oneshot()
+        elif single == "oneshot":
+            await self.mpd.set_single(self.repeat_mode == "one")
+
+    async def _format_stop_target(
+        self, status: dict[str, Any]
+    ) -> tuple[str, str] | None:
+        """曲の終わりで止めるべきなら（今の曲の ID, 次の曲の ID）を返す。"""
+        if status.get("state") not in ("play", "pause"):
+            return None
+        if self.repeat_mode == "one":
+            return None          # 同じ曲を繰り返すので形式は変わらない
+        song_id = status.get("songid")
+        next_id = status.get("nextsongid")
+        if not song_id or not next_id or song_id == next_id:
+            return None
+        if self._warmup_ms() <= 0 or await self._bluetooth_output():
+            return None          # ウォームアップしないなら止めても曲間が延びるだけ
+        try:
+            current = await self.mpd.current_song()
+            upcoming = await self.mpd.song_by_id(next_id)
+        except MPDUnavailable:
+            return None
+        if not _format_differs(current, upcoming):
+            return None
+        if await self._dsd_bypass((upcoming or {}).get("file")):
+            return None          # DSD は無音にできず、ウォームアップしない
+        return str(song_id), str(next_id)
+
+    def _stopped_for_format_change(
+        self, status: dict[str, Any], previous_id: str | None
+    ) -> bool:
+        """いまの一時停止が、構えておいた曲の終わりの停止か。"""
+        armed = self._format_stop
+        if armed is None or status.get("state") != "pause":
+            return False
+        if armed != (str(previous_id), str(status.get("songid"))):
+            return False
+        self._format_stop = None
+        return True
 
     # ============================================================ 音量
 
@@ -1217,6 +1333,17 @@ class PlaybackController:
 
 
 _OPEN_FAILED = re.compile(r'Failed to open "([^"]+)"')
+
+
+def _format_differs(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+    """2 曲の形式（MPD の Format、例 ``44100:16:2``）が違うか。
+
+    MPD は形式が変わると出力を開き直す。分からない曲があれば違わないとみなす
+    （ウォームアップを入れる根拠が無い）。
+    """
+    fa = (a or {}).get("format")
+    fb = (b or {}).get("format")
+    return bool(fa and fb and fa != fb)
 
 
 def _did_not_start(status: dict[str, Any]) -> bool:

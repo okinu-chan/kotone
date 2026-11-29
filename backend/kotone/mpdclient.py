@@ -170,6 +170,14 @@ class MPDConnection:
             return None      # キューの外（Bad song index）
         return items[0] if items else None
 
+    async def song_by_id(self, song_id: int | str) -> dict[str, Any] | None:
+        """キューの曲を ID で引く（キューに無ければ None）。"""
+        try:
+            items = await self.command("playlistid", song_id)
+        except CommandError:
+            return None      # No such song
+        return items[0] if items else None
+
     async def stats(self) -> dict[str, Any]:
         return await self.command("stats")
 
@@ -252,6 +260,14 @@ class MPDConnection:
 
     async def set_single(self, enabled: bool) -> None:
         await self.command("single", 1 if enabled else 0)
+
+    async def set_single_oneshot(self) -> None:
+        """今の曲が終わったら一度だけ止める（MPD 0.21〜）。
+
+        MPD 0.24.4 では、曲が終わると次の曲の先頭で一時停止になり、single は
+        0 に戻る（実機で確認）。
+        """
+        await self.command("single", "oneshot")
 
     async def set_random(self, enabled: bool) -> None:
         await self.command("random", 1 if enabled else 0)
